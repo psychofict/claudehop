@@ -13,6 +13,12 @@ This project follows [semantic versioning](https://semver.org/).
   `next` leaves the account out, `list` shows `login dead` with the fix, and `doctor` reports an
   error. Before, `use` printed "using the saved token" and swapped every open session onto an
   account that could not work, and a timer that hopped for you swapped back, again and again.
+- **`hop add` and `hop save` no longer put a different account under a name that already has one.**
+  The browser signs in whichever account it has open, so renewing `work` while signed in to another
+  account saved that account as `work`, with `--yes` or without, and its usage then showed under the
+  wrong name. The name now keeps its account; the login that arrived is saved under the account it
+  belongs to (or a name of its own) and the message names both addresses. `hop rm <name>` first
+  gives a name to another account on purpose.
 
 ## [2.1.0] — 2026-11-11
 

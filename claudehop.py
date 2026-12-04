@@ -1367,6 +1367,23 @@ def stash_live(live: dict) -> str:
     return name
 
 
+def refile_login(block: dict, ident: dict, skip: str) -> str:
+    """Keep a login that arrived under the wrong name: file it under the saved
+    account it belongs to, or under a name of its own. Returns that name."""
+    uuid = ident.get("accountUuid")
+    for n in list_profiles():
+        if n != skip and uuid and peek_profile(n).get("accountUuid") == uuid:
+            save_profile(n, block, {k: v for k, v in ident.items() if k != "tokenState"})
+            return n
+    return stash_live(block)
+
+
+def other_account(profile: dict | None, ident: dict) -> bool:
+    """True when `profile` is on record as one account and `ident` is another."""
+    was, now = (profile or {}).get("accountUuid"), ident.get("accountUuid")
+    return bool(was and now and was != now)
+
+
 def save_live_copy(name: str, live: dict):
     """Write the live login into its profile, unless the profile's own copy is the
     newer one. A renewal cut off between its two writes leaves it so, and the live
@@ -2651,6 +2668,13 @@ def cmd_save(name=None, yes=False, **_):
             die("could not reach the API to name this account automatically - pass a name.")
         name = slug(ident["email"])
     check_new_name(name)
+    had = peek_profile(name) if os.path.exists(profile_path(name)) else None
+    if other_account(had, ident):
+        die(
+            f"the current login is {ident.get('email') or 'another account'}, but '{name}' is "
+            f"{had.get('email') or 'a different account'}. Nothing was saved. Pick another name, or "
+            f"`{PROG} rm {name}` first to give the name to this account."
+        )
     if os.path.exists(profile_path(name)) and not confirm(f"overwrite saved account '{name}'?", yes):
         die("aborted")
     save_profile(name, live, {k: v for k, v in ident.items() if k != "tokenState"})
@@ -3041,6 +3065,22 @@ def cmd_add(name=None, yes=False, **_):
             f"the credential store holds {ident.get('email') or prev_name} again, not a new "
             f"login - another running claude session refreshed it while we waited. Nothing "
             f"saved for '{name}'. Quit every claude session, then try again."
+        )
+
+    # A name that already has an account keeps it. The browser signs in whichever
+    # account it has open, and a login for another account saved under this name
+    # shows that account's usage and limits as this one's, with nothing to say so.
+    # The login that did arrive is real, so it is kept under its own name.
+    if other_account(prior, ident):
+        write_json_secure(target, prior)
+        home = refile_login(new, ident, name)
+        set_active_ptr(home)
+        die(
+            f"that sign-in was {ident.get('email') or 'another account'}, but '{name}' is "
+            f"{prior.get('email') or 'a different account'}. '{name}' was left as it was, and the "
+            f"new login is saved and active as '{home}'. To renew '{name}', sign in as "
+            f"{prior.get('email') or 'its own account'} (a private window helps); to give the name "
+            f"to another account, `{PROG} rm {name}` first."
         )
 
     meta = {k: v for k, v in ident.items() if k != "tokenState"}

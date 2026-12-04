@@ -213,6 +213,10 @@ finished: no later renewal brings it back. claudehop remembers the refusal in th
 dead` (`loginDead` in `--json`) and `hop doctor` reports an error. `hop add <name>` logs in again and
 clears it. A renewal that fails for another reason (no network, a timeout) is not remembered.
 
+One sign-in belongs on one machine. A refresh token is single use: copy a saved login to a second
+computer and the first of the two to renew it retires the other's copy, which then reads `login
+dead`. Sign in once per machine instead; separate sign-ins to one account stay valid side by side.
+
 `hop list --verify` asks the API about each saved token and shows its state. A token that has simply
 expired reads `stale (renews)`, because Claude Code renews it on the next start. Answers are kept for
 60 seconds in `accounts/.verify-cache` (email, plan, token state, no tokens), and only for the same

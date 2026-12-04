@@ -2063,5 +2063,55 @@ printf '%s' "$out" | grep -q "NOTE=.* add beta" && grep -q '"dead"' "$CLAUDE_ACC
   && ok "usage remembers a refusal too" || bad "usage remembers a refusal too" "$out"
 seed
 
+# --- 23. a name keeps its account ----------------------------------------------------
+# On 4 Dec 2026 `hop add esotericones` was run to renew that login while the browser
+# was signed in to another account of the same team. The other account's login was
+# saved as esotericones, with --yes or without, and nothing said so: the usage meter
+# then showed one account under the other's name. A name that already has an account
+# is not given a different one; the login that did arrive is kept under its own name.
+seed; add_gamma
+add_with "$login_new" beta '{"email": "gamma@x.com", "accountUuid": "uuid-G", "plan": "team"}'
+is "add does not put another account under an existing name" "$(saved_token beta)" "tok-B"
+is "...and keeps that name's own account" "$(jget "$CLAUDE_ACCOUNTS_DIR/beta.json" accountUuid)" "uuid-B"
+is "...the login that arrived goes to the account it belongs to" "$(saved_token gamma)" "tok-NEW"
+is "...which becomes the active one, as the live login is" "$(cat "$CLAUDE_ACCOUNTS_DIR/active")" "gamma"
+is "...and stays live" "$(live_token)" "tok-NEW"
+
+seed
+add_with "$login_new" beta '{"email": "zed@x.com", "accountUuid": "uuid-Z", "plan": "team"}'
+is "an account saved nowhere is not put under an existing name either" "$(saved_token beta)" "tok-B"
+is "...it is saved under a name of its own" "$(saved_token zed)" "tok-NEW"
+is "...and is the active one" "$(cat "$CLAUDE_ACCOUNTS_DIR/active")" "zed"
+
+seed
+add_with "$login_new" beta '{"email": "beta@x.com", "accountUuid": "uuid-B", "plan": "max"}'
+is "re-adding a name with its own account still replaces the login" "$(saved_token beta)" "tok-NEW"
+
+seed
+python3 - <<'PY'
+import json, os
+p = os.environ['CLAUDE_ACCOUNTS_DIR'] + "/beta.json"; d = json.load(open(p)); d.pop("accountUuid"); json.dump(d, open(p, "w"))
+PY
+add_with "$login_new" beta '{"email": "zed@x.com", "accountUuid": "uuid-Z", "plan": "team"}'
+is "a name with no account on record takes the login, as before" "$(saved_token beta)" "tok-NEW"
+
+seed
+out="$(run_inproc '
+ca.identity = lambda blk: {"email": "zed@x.com", "accountUuid": "uuid-Z", "plan": "team", "tokenState": "ok"}
+try:
+    ca.cmd_save(name="beta", yes=True)
+except SystemExit as e:
+    print("EXIT=%s" % e.code)
+')"
+printf '%s' "$out" | grep -q "EXIT=1" && printf '%s' "$out" | grep -q "beta@x.com" && printf '%s' "$out" | grep -q "zed@x.com" \
+  && ok "save refuses to put another account under an existing name, and names both" || bad "save refuses to put another account under an existing name, and names both" "$out"
+is "...and leaves the profile alone" "$(saved_token beta)" "tok-B"
+out="$(run_inproc '
+ca.identity = lambda blk: {"email": "alpha@x.com", "accountUuid": "uuid-A", "plan": "max", "tokenState": "ok"}
+ca.cmd_save(name="alpha", yes=True)
+')"
+printf '%s' "$out" | grep -q "saved alpha" && ok "save over a name with its own account still works" || bad "save over a name with its own account still works" "$out"
+seed
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
