@@ -1934,5 +1934,134 @@ is "a profile that will not parse is kept aside as .bak" "$(grep -c 'tok-broken'
 is "...in private mode" "$(stat -c %a "$CLAUDE_ACCOUNTS_DIR/gamma.json.bak" 2>/dev/null || stat -f %Lp "$CLAUDE_ACCOUNTS_DIR/gamma.json.bak")" "600"
 seed
 
+# --- 22. a login the server has refused is not hopped into -------------------------
+# On 2-4 Dec 2026 two saved logins had refresh tokens the server no longer knew.
+# `use` asked for a renewal, was refused, said "using the saved token" and swapped
+# into a login that could not work; autohop then probed, failed and swapped back,
+# every three minutes, moving every open session each time. A refusal is now
+# remembered against that refresh token, and such a login is not hopped into.
+seed; poke beta expiresAt "1"
+out="$(run_inproc '
+ca.OFFLINE = False
+ca.active_name = lambda check_api=False: "alpha"
+ca.refresh_block = lambda blk, timeout=0: (None, {}, ca.Rejected("Refresh token not found or invalid"))
+try:
+    ca.cmd_use(name="beta")
+except SystemExit as e:
+    print("EXIT=%s" % e.code)
+')"
+printf '%s' "$out" | grep -q "EXIT=1" && printf '%s' "$out" | grep -q " add beta" \
+  && ok "use refuses a login whose renewal the server refused" || bad "use refuses a login whose renewal the server refused" "$out"
+is "...and swaps nothing" "$(live_token)" "tok-A"
+is "...and stays on the account it was on" "$(cat "$CLAUDE_ACCOUNTS_DIR/active")" "alpha"
+grep -q '"dead"' "$CLAUDE_ACCOUNTS_DIR/beta.json" && ok "...and remembers the refusal" || bad "...and remembers the refusal" "$(cat "$CLAUDE_ACCOUNTS_DIR/beta.json")"
+
+seed
+run_inproc 'ca.mark_dead("beta", ca.peek_profile("beta")["claudeAiOauth"], "Refresh token not found or invalid")' >/dev/null
+out="$(run_inproc '
+ca.OFFLINE = False
+calls = []
+ca.active_name = lambda check_api=False: "alpha"
+ca.refresh_block = lambda blk, timeout=0: (calls.append(1), (None, {}, "stub"))[1]
+try:
+    ca.cmd_use(name="beta")
+except SystemExit as e:
+    print("EXIT=%s" % e.code)
+print("calls:", len(calls))
+')"
+printf '%s' "$out" | grep -q "EXIT=1" && printf '%s' "$out" | grep -q "calls: 0" \
+  && ok "a remembered refusal stops the hop before any request, even with a fresh access token" \
+  || bad "a remembered refusal stops the hop before any request, even with a fresh access token" "$out"
+is "...and swaps nothing (remembered)" "$(live_token)" "tok-A"
+
+seed; poke beta expiresAt "1"
+out="$(run_inproc '
+ca.OFFLINE = False
+ca.active_name = lambda check_api=False: "alpha"
+ca.refresh_block = lambda blk, timeout=0: (None, {}, "timed out")
+ca.cmd_use(name="beta")
+')"
+is "a renewal that merely failed (no refusal) still hops, as before" "$(live_token)" "tok-B"
+grep -q '"dead"' "$CLAUDE_ACCOUNTS_DIR/beta.json" && bad "...and is not remembered as dead" "marked" || ok "...and is not remembered as dead"
+
+seed
+run_inproc 'ca.mark_dead("beta", ca.peek_profile("beta")["claudeAiOauth"], "Refresh token not found or invalid")' >/dev/null
+out="$(run_inproc '
+b = ca.peek_profile("beta")["claudeAiOauth"]
+ca.save_profile("beta", dict(b, accessToken="tok-B-new", refreshToken="r-B-new"), {})
+print("reason:", ca.dead_reason(ca.peek_profile("beta")))
+ca.active_name = lambda check_api=False: "alpha"
+ca.cmd_use(name="beta")
+')"
+printf '%s' "$out" | grep -q "reason: None" && ok "a new login clears the remembered refusal" || bad "a new login clears the remembered refusal" "$out"
+is "...and the account can be hopped to again" "$(live_token)" "tok-B-new"
+
+seed
+run_inproc 'ca.mark_dead("beta", ca.peek_profile("beta")["claudeAiOauth"], "Refresh token not found or invalid")' >/dev/null
+out="$("$HOP" list --long --no-color 2>&1)"
+printf '%s' "$out" | grep -E "^ +beta" | grep -q "login dead" \
+  && ok "list --long calls the login dead, not auto-renewing" || bad "list --long calls the login dead, not auto-renewing" "$out"
+printf '%s' "$out" | grep -q "note: beta: .*add beta" \
+  && ok "list says what to do about it, without --long" || bad "list says what to do about it, without --long" "$out"
+"$HOP" list --no-color 2>&1 | grep -q "note: beta: .*add beta" \
+  && ok "...in the short listing too" || bad "...in the short listing too" "$("$HOP" list --no-color 2>&1)"
+is "list --json marks it" "$("$HOP" list --json | python3 -c 'import json,sys; print({a["name"]: a["loginDead"] for a in json.load(sys.stdin)["accounts"]})')" "{'alpha': False, 'beta': True}"
+
+out="$("$HOP" doctor --no-color 2>&1)"; rc=$?
+printf '%s' "$out" | grep -q "error  'beta': the server no longer accepts its saved login" && is "doctor exits non-zero for it" "$rc" "1" \
+  || bad "doctor reports a dead login as an error" "rc=$rc $out"
+
+seed; add_gamma
+run_inproc 'ca.mark_dead("beta", ca.peek_profile("beta")["claudeAiOauth"], "Refresh token not found or invalid")' >/dev/null
+out="$(run_inproc '
+ca.OFFLINE = False
+asked = []
+def fake(tok, timeout=0):
+    asked.append(tok)
+    return (200, {"five_hour": {"utilization": 12, "resets_at": "2099-01-01T00:00:00+00:00"}}, None)
+ca.api_usage = fake
+ca.probe_usage = lambda tok: (None, "stub: no probe")
+ca.refresh_block = lambda blk, timeout=0: (None, {}, "stub")
+ca.cmd_next(names=["alpha", "beta", "gamma"], yes=True)
+print("ASKED=%s" % ",".join(sorted(asked)))
+')"
+is "next hops past a dead login" "$(live_token)" "tok-G"
+printf '%s' "$out" | grep -q "ASKED=tok-G$" && ok "...without asking the server about it" || bad "...without asking the server about it" "$out"
+printf '%s' "$out" | grep -q "leaving out beta" && ok "...and says why it left it out" || bad "...and says why it left it out" "$out"
+
+seed
+out="$(run_inproc '
+ca.OFFLINE = False
+ca.active_name = lambda check_api=False: "alpha"
+ca.refresh_block = lambda blk, timeout=0: (None, {}, ca.Rejected("Refresh token not found or invalid"))
+try:
+    ca.cmd_renew(name="beta")
+except SystemExit:
+    pass
+')"
+printf '%s' "$out" | grep -q " add beta" && grep -q '"dead"' "$CLAUDE_ACCOUNTS_DIR/beta.json" \
+  && ok "renew remembers a refusal and says to log in again" || bad "renew remembers a refusal and says to log in again" "$out"
+run_inproc '
+ca.OFFLINE = False
+ca.active_name = lambda check_api=False: "alpha"
+ca.refresh_block = lambda blk, timeout=0: (None, {}, ca.Rejected("Refresh token not found or invalid"))
+try:
+    ca.cmd_renew(name="alpha", yes=True)
+except SystemExit:
+    pass
+' >/dev/null
+grep -q '"dead"' "$CLAUDE_ACCOUNTS_DIR/alpha.json" && bad "renew does not mark the live login dead" "marked" || ok "renew does not mark the live login dead"
+
+seed; poke beta expiresAt "1"
+out="$(run_inproc '
+ca.OFFLINE = False
+ca.refresh_block = lambda blk, timeout=0: (None, {}, ca.Rejected("Refresh token not found or invalid"))
+blk, note = ca.renew_idle("beta", ca.peek_profile("beta")["claudeAiOauth"], "alpha")
+print("NOTE=%s" % note)
+')"
+printf '%s' "$out" | grep -q "NOTE=.* add beta" && grep -q '"dead"' "$CLAUDE_ACCOUNTS_DIR/beta.json" \
+  && ok "usage remembers a refusal too" || bad "usage remembers a refusal too" "$out"
+seed
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

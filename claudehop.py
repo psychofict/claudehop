@@ -79,6 +79,7 @@ from __future__ import annotations
 import binascii
 import contextlib
 import getpass
+import hashlib
 import json
 import math
 import os
@@ -702,7 +703,50 @@ def save_profile(name: str, block: dict, meta: dict | None = None):
     data["name"] = name
     data[OAUTH_KEY] = block
     data["savedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    if not dead_reason(data):
+        data.pop("dead", None)  # a new login replaced the one the server refused
     write_json_secure(profile_path(name), data)
+
+
+# A login the server has refused. Renewing sends the refresh token to the server,
+# and a 400 or 401 means that token is dead: no later request will bring it back,
+# and the account is signed out until someone logs in to it again. The profile
+# remembers that, tied to a fingerprint of the refresh token that was refused, so
+# a real re-login (a different refresh token) clears it with no extra step.
+# Without it `use` swapped into such a login, every open session followed it, and
+# whoever hopped had to swap back (autohop did, every three minutes, for two days).
+
+def _refresh_fingerprint(block: dict) -> str:
+    """Enough of a hash to tell one refresh token from the next, not enough to use."""
+    rt = block.get("refreshToken")
+    return hashlib.sha256(rt.encode()).hexdigest()[:16] if isinstance(rt, str) and rt else ""
+
+
+def mark_dead(name: str, block: dict, why: str):
+    """Remember that the server refused `block`'s refresh token, if it is the saved one."""
+    fp = _refresh_fingerprint(block)
+    data = peek_profile(name)
+    saved = data.get(OAUTH_KEY)
+    if not fp or not isinstance(saved, dict) or _refresh_fingerprint(saved) != fp:
+        return  # a newer login has been saved since: what was refused is not what is kept
+    data["dead"] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "fp": fp, "why": str(why)[:200]}
+    with contextlib.suppress(OSError):
+        write_json_secure(profile_path(name), data)
+
+
+def dead_reason(profile: dict) -> str | None:
+    """Why the server refuses this profile's saved login, or None if it has not."""
+    dead, blk = profile.get("dead"), profile.get(OAUTH_KEY)
+    if not isinstance(dead, dict) or not isinstance(blk, dict):
+        return None
+    fp = _refresh_fingerprint(blk)
+    if not fp or dead.get("fp") != fp:
+        return None
+    return str(dead.get("why") or "the refresh token was rejected")
+
+
+def dead_login_line(name: str, why: str) -> str:
+    return f"the server no longer accepts its saved login ({why}); `{PROG} add {name}` logs in again"
 
 
 def read_ptr() -> str | None:
@@ -953,6 +997,15 @@ def verify_row(
     return None
 
 
+class Rejected(str):
+    """The reason a renewal failed when the server itself refused the refresh token.
+
+    A plain string means the attempt failed some other way (no network, a timeout,
+    a server error) and may work next time. A Rejected one will not: that refresh
+    token is dead, whatever the access token says, and only a new login replaces it.
+    """
+
+
 def refresh_block(block: dict, timeout: float = API_TIMEOUT) -> tuple[dict | None, dict, str]:
     """Trade a refresh token for a fresh credential block. (block, identity, error).
 
@@ -984,7 +1037,7 @@ def refresh_block(block: dict, timeout: float = API_TIMEOUT) -> tuple[dict | Non
         except Exception:
             detail = ""
         if e.code in (400, 401):
-            return None, {}, detail or "the refresh token was rejected; log in again"
+            return None, {}, Rejected(detail or "the refresh token was rejected; log in again")
         return None, {}, f"http {e.code}{': ' + detail if detail else ''}"
     except Exception as e:
         return None, {}, str(e)
@@ -1637,12 +1690,17 @@ def renew_idle(name: str, block: dict, cur: str | None) -> tuple[dict, str]:
         block = load_profile(name).get(OAUTH_KEY) or block
         if not expired(block):
             return block, ""
+    if dead_reason(peek_profile(name)):
+        return block, f"the server no longer accepts its login - `{PROG} add {name}` to sign in again"
     left = refresh_left(block)
     if left is not None and left <= 0:
         return block, f"the login has expired - `{PROG} add {name}` to sign in again"
     with _DeferSignals():
         fresh, ident, err = refresh_block(block)
         if not fresh:
+            if isinstance(err, Rejected):
+                mark_dead(name, block, err)
+                return block, f"the server refused its login ({err}) - `{PROG} add {name}` to sign in again"
             return block, f"renewing it failed: {err}"
         save_profile(name, fresh, ident)  # the old refresh token died with that call
     return fresh, ""
@@ -1923,8 +1981,20 @@ def cmd_next(names=None, yes=False, no_sync=False, **_):
     if busy:
         info(f"{DIM}leaving out {', '.join(busy)}: open in a `{PROG} run` session{OFF}")
         others = [n for n in others if n not in busy]
+    # A login the server has refused would take every open session with it and
+    # leave them stranded, so it is not a candidate however empty its meter reads.
+    dead = [n for n in others if dead_reason(peek_profile(n))]
+    if dead:
+        info(f"{DIM}leaving out {', '.join(dead)}: the server no longer accepts the saved login "
+             f"(`{PROG} add <name>` logs in again){OFF}")
+        others = [n for n in others if n not in dead]
     if not others:
-        why = ", ".join(busy) + " (open in run sessions)" if busy else "the list has only the one you are on"
+        parts = []
+        if busy:
+            parts.append(", ".join(busy) + " (open in run sessions)")
+        if dead:
+            parts.append(", ".join(dead) + " (login refused by the server)")
+        why = "; ".join(parts) or "the list has only the one you are on"
         die(f"no login in the list is free to hop to: {why}.")
     # A reading `standing` counts as current is not asked for again: every request
     # to the usage endpoint can earn a login an hour's refusal, and a probe spends
@@ -2371,6 +2441,7 @@ def cmd_list(verify=False, as_json=False, long_=False, no_cache=False, **_):
                             "tokenState": token_state(blocks[n], idents[n])
                             if verify
                             else None,
+                            "loginDead": bool(dead_reason(profiles[n])),
                         }
                         for n in names
                     ],
@@ -2401,7 +2472,8 @@ def cmd_list(verify=False, as_json=False, long_=False, no_cache=False, **_):
         if verify:
             row += (token_state(blk, idents.get(n, {})),)
         if long_:
-            row += (expiry_note(blk), (profiles[n].get("savedAt") or "")[:10])
+            token = f"{RED}login dead{OFF}" if dead_reason(profiles[n]) else expiry_note(blk)
+            row += (token, (profiles[n].get("savedAt") or "")[:10])
         rows.append(row)
     for p in provs:
         cmd = provider_command(p) or "?"
@@ -2416,6 +2488,10 @@ def cmd_list(verify=False, as_json=False, long_=False, no_cache=False, **_):
     print_table(hdr, rows, lit)
 
     for n in names:
+        why = dead_reason(profiles[n])
+        if why:
+            info(f"{RED}note:{OFF} {n}: {dead_login_line(n, why)}")
+            continue
         warn = refresh_warning(blocks[n])
         if warn:
             info(f"{YELLOW}note:{OFF} {n}: {warn}")
@@ -2661,7 +2737,12 @@ def cmd_renew(name=None, yes=False, **_):
                     if n == cur:
                         set_live_oauth(fresh)
             if not fresh:
-                print(f"  {RED}{n}{OFF}  {err}")
+                if isinstance(err, Rejected):
+                    if n != cur:  # the live login is Claude Code's to answer for
+                        mark_dead(n, blk, err)
+                    print(f"  {RED}{n}{OFF}  {err} - `{PROG} add {n}` to log in again")
+                else:
+                    print(f"  {RED}{n}{OFF}  {err}")
                 failed += 1
                 continue
         note = refresh_warning(fresh)
@@ -2718,6 +2799,10 @@ def cmd_use(name=None, yes=False, no_sync=False, **_):
             print(f"already on {GREEN}{name}{OFF} ({target.get('email') or '?'})")
         return
 
+    why = dead_reason(target)
+    if why:
+        die(f"'{name}' cannot be hopped to: {dead_login_line(name, why)}. Nothing was switched.")
+
     asked = live_oauth()
     if asked and active_name(check_api=True) is None:
         identity(asked)  # the locked section below stashes it, and must not have to ask whose it is
@@ -2741,6 +2826,11 @@ def cmd_use(name=None, yes=False, no_sync=False, **_):
                 save_profile(name, fresh, ident)
         if fresh:
             target, blk = load_profile(name), fresh
+        elif isinstance(err, Rejected):
+            # The server says this login is finished. Swapping it in would only
+            # move every open session onto an account that cannot work.
+            mark_dead(name, blk, err)
+            die(f"'{name}' cannot be hopped to: {dead_login_line(name, err)}. Nothing was switched.")
         else:
             info(f"{DIM}could not renew '{name}' first ({err}); using the saved token{OFF}")
 
@@ -3143,6 +3233,11 @@ def cmd_doctor(fix=False, verify=False, as_json=False, **_):
         note("warn", f"the live login does not match any saved account; `{PROG} save <name>`")
     if not live:
         note("warn", "not logged in right now")
+
+    for n in names:
+        why = dead_reason(profiles[n])
+        if why:
+            note("error", f"'{n}': {dead_login_line(n, why)}")
 
     pids = running_claude_pids()
     if pids:

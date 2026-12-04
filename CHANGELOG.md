@@ -5,6 +5,15 @@ This project follows [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`hop use`, `hop next` and autohop no longer hop into a login the server has refused.** When a
+  renewal comes back "refresh token not found or invalid", the profile now remembers it (tied to
+  that refresh token, so a real re-login clears it). `use` stops before touching the live login,
+  `next` leaves the account out, `list` shows `login dead` with the fix, and `doctor` reports an
+  error. Before, `use` printed "using the saved token" and swapped every open session onto an
+  account that could not work, and a timer that hopped for you swapped back, again and again.
+
 ## [2.1.0] — 2026-11-11
 
 A line-by-line audit of the tool, with each bug reproduced against 2.0.0 before it was fixed.

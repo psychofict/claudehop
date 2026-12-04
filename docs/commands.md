@@ -207,6 +207,12 @@ Its output contains no secrets, so it is safe to paste into an issue.
 before you need it, but it buys no extra days. It leaves the live login alone while `claude` sessions
 are running, and any account open in a `hop run` session, unless you pass `--yes`.
 
+When the server refuses a saved login outright ("refresh token not found or invalid"), that login is
+finished: no later renewal brings it back. claudehop remembers the refusal in the profile, so `hop
+<name>` refuses to switch to it and changes nothing, `hop next` leaves it out, `hop list` shows `login
+dead` (`loginDead` in `--json`) and `hop doctor` reports an error. `hop add <name>` logs in again and
+clears it. A renewal that fails for another reason (no network, a timeout) is not remembered.
+
 `hop list --verify` asks the API about each saved token and shows its state. A token that has simply
 expired reads `stale (renews)`, because Claude Code renews it on the next start. Answers are kept for
 60 seconds in `accounts/.verify-cache` (email, plan, token state, no tokens), and only for the same
