@@ -97,5 +97,5 @@ jobs:
           ./install.sh --rc "$RUNNER_TEMP/rc"                  # idempotent
           test "$(grep -c 'claudehop.sh' "$RUNNER_TEMP/rc")" = 1
           ./install.sh --uninstall --rc "$RUNNER_TEMP/rc"
-          ! grep -q 'claudehop.sh' "$RUNNER_TEMP/rc"
+          if grep -q 'claudehop.sh' "$RUNNER_TEMP/rc"; then echo "uninstall left the shell line"; exit 1; fi
           test ! -e "$CLAUDE_CONFIG_DIR/bin/claudehop"
