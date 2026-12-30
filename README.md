@@ -40,13 +40,14 @@ hop run home -- --resume    # claude as the home account in this terminal only
 `hop` swaps the saved login. `hop run` gives one terminal its own account and leaves your other
 terminals alone, so a Max account in one terminal and a Team seat in another each spend their own
 usage. Neither opens a browser. Run `hop` on its own and it asks which account you want. Once
-`hop usage` has read your accounts, each one's last 5-hour reading appears beside it:
+`hop usage` has read your accounts, each one's 5-hour and weekly use appears beside it, with the time
+each window resets and how old the reading is:
 
 ```
 $ hop
-      NAME  EMAIL           PLAN  5H USED
-1.    home  me@gmail.com    max   0% (reset)
-2. *  work  me@company.com  team  42%
+      NAME  EMAIL           PLAN  5H USED           WEEK USED            READ
+1.    home  me@gmail.com    max   0% (reset)        12% until Tue 09:00  4m ago
+2. *  work  me@company.com  team  42% until 18:50   61% until Sat 11:00  now
 
 hop to which? [1-2, Enter to stay] 1
 switched to home (me@gmail.com, max)

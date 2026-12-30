@@ -52,7 +52,8 @@ Every `claude` that is already running follows a hop on its next message, mid-co
 included, and `hop` lists the sessions it finds when you hop. To keep one terminal on its own
 account, use `hop run`.
 
-Once `hop usage` has read your accounts, the menu shows each one's last 5-hour reading. It reads that
+Once `hop usage` has read your accounts, the menu and `hop list` show each one's 5-hour and weekly use with
+the time each window resets. They read that
 from the saved readings and never calls the API, so the menu comes up at once.
 
 ## One account per terminal
