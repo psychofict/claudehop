@@ -1681,6 +1681,38 @@ def weekly_limit(entry: dict) -> dict | None:
     return max(rows, key=lambda r: r["pct"]) if rows else None
 
 
+USAGE_HEADERS = ("5H USED", "WEEK USED", "READ")
+
+
+def _reset_at(iso) -> str:
+    """A reset time on the local clock: `18:50` today, `Tue 12:00` later on."""
+    left = seconds_until(iso)
+    if left is None or left <= 0:
+        return ""
+    when = time.localtime(time.time() + left)
+    return time.strftime("%H:%M" if left < 18 * 3600 else "%a %H:%M", when)
+
+
+def usage_cells(entry: dict | None, now: float) -> tuple:
+    """The 5-hour and weekly use of a saved reading, each with its reset time,
+    and how old the reading is. From the cache only, so `hop` comes up at once."""
+    entry = entry or {}
+    if entry.get("windows") is None or not entry.get("fetchedAt"):
+        return ("-", "-", "")
+
+    def cell(win: dict | None) -> str:
+        win = window_now(win) or {"pct": 0.0}  # no window in the reply: nothing used in it
+        if win.get("was") is not None:
+            return "0% (reset)"
+        at = _reset_at(win.get("resetsAt"))
+        return f"{win['pct']:.0f}%" + (f" until {at}" if at else "")
+
+    week = weekly_limit(entry) or (entry["windows"] or {}).get("seven_day")
+    age = now - entry["fetchedAt"]
+    return (cell((entry["windows"] or {}).get("five_hour")), cell(week),
+            "now" if age < 120 else f"{countdown(age)} ago")
+
+
 def read_usage_cache() -> dict:
     try:
         with open(USAGE_CACHE) as f:
@@ -2472,7 +2504,9 @@ def cmd_list(verify=False, as_json=False, long_=False, no_cache=False, **_):
     # which. Token expiry and save dates needed a paragraph of explanation to be
     # readable at all, so they moved behind --long. STATE only means something
     # once we have actually asked the API.
-    hdr = ("", "NAME", "EMAIL", "PLAN")
+    cache, now = read_usage_cache(), time.time()
+    show_use = any(cache.get(n) for n in names)
+    hdr = ("", "NAME", "EMAIL", "PLAN") + (USAGE_HEADERS if show_use else ())
     if verify:
         hdr += ("STATE",)
     if long_:
@@ -2485,7 +2519,7 @@ def cmd_list(verify=False, as_json=False, long_=False, no_cache=False, **_):
             n,
             profiles[n].get("email") or "?",
             profiles[n].get("plan") or "?",
-        )
+        ) + (usage_cells(cache.get(n), now) if show_use else ())
         if verify:
             row += (token_state(blk, idents.get(n, {})),)
         if long_:
@@ -2494,7 +2528,7 @@ def cmd_list(verify=False, as_json=False, long_=False, no_cache=False, **_):
         rows.append(row)
     for p in provs:
         cmd = provider_command(p) or "?"
-        row = ("*" if p == prov else " ", p, f"runs {cmd}", "provider")
+        row = ("*" if p == prov else " ", p, f"runs {cmd}", "provider") + (("", "", "") if show_use else ())
         if verify:
             row += ("ok" if shutil.which(cmd) else "command not found",)
         if long_:
@@ -2545,32 +2579,21 @@ def cmd_pick(yes=False, no_sync=False, verify=False, as_json=False, long_=False,
     cache = read_usage_cache()
     now = time.time()
 
-    def last_5h(n: str) -> str:
-        entry = cache.get(n) or {}
-        if entry.get("windows") is None or not entry.get("fetchedAt"):
-            return "-"
-        # A reply without the window means nothing has been used in it.
-        win = window_now((entry["windows"] or {}).get("five_hour")) or {"pct": 0.0}
-        if win.get("was") is not None:
-            return "0% (reset)"
-        cell, age = f"{win['pct']:.0f}%", now - entry["fetchedAt"]
-        return cell if age < 900 else f"{cell} ({countdown(age)} ago)"
-
     show_5h = any(cache.get(n) for n in names)
     rows = [
         (f"{i}. *" if n == cur and not prov else f"{i}.", n,
          profiles[n].get("email") or "?", profiles[n].get("plan") or "?")
-        + ((last_5h(n),) if show_5h else ())
+        + (usage_cells(cache.get(n), now) if show_5h else ())
         for i, n in enumerate(names, 1)
     ]
     rows += [
         (f"{len(names) + j}. *" if p == prov else f"{len(names) + j}.", p,
-         f"runs {provider_command(p) or '?'}", "provider") + (("",) if show_5h else ())
+         f"runs {provider_command(p) or '?'}", "provider") + (("", "", "") if show_5h else ())
         for j, p in enumerate(provs, 1)
     ]
     lit = {i for i, n in enumerate(names) if n == cur and not prov}
     lit |= {len(names) + j for j, p in enumerate(provs) if p == prov}
-    print_table(("", "NAME", "EMAIL", "PLAN") + (("5H USED",) if show_5h else ()), rows, lit)
+    print_table(("", "NAME", "EMAIL", "PLAN") + (USAGE_HEADERS if show_5h else ()), rows, lit)
     try:
         answer = input(f"\nhop to which? [1-{len(choices)}, Enter to stay] ").strip()
     except (EOFError, KeyboardInterrupt):

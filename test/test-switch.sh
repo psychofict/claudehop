@@ -1306,6 +1306,7 @@ PY
 )"
 printf '%s' "$pick_out" | grep -q "5H USED" && printf '%s' "$pick_out" | grep -E "beta" | grep -q "7%" \
   && ok "the picker shows each login's last 5-hour reading" || bad "the picker shows each login's last 5-hour reading" "$pick_out"
+printf "%s" "$pick_out" | grep -q "WEEK USED" && ok "...and the weekly use beside it" || bad "...and the weekly use beside it" "$pick_out"
 printf '%s' "$pick_out" | grep -q "asked the API" && bad "...from the cache, without asking" "$pick_out" || ok "...from the cache, without asking"
 rm -f "$UC"
 
